@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.env
+.pylibs/
+frontend/node_modules/
+.pytest_cache/
+.mypy_cache/
+*.log
+.DS_Store
+.claude/settings.local.json

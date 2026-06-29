@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NSE Option Chain Tracker</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2230; --border: #2a3240;
+    --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7;
+    --ce: #d29922; --pe: #3fb950; --atm: #1f6feb33; --up: #3fb950; --down: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .spacer { flex: 1; }
+  select, button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+  }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .meta { display: flex; gap: 22px; flex-wrap: wrap; padding: 14px 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; min-width: 120px; }
+  .card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .card .value { font-size: 20px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .tabs { display: flex; gap: 8px; padding: 0 20px 6px; flex-wrap: wrap; }
+  .tab { padding: 6px 12px; border-radius: 6px 6px 0 0; background: var(--panel); border: 1px solid var(--border); border-bottom: none; color: var(--muted); cursor: pointer; font-size: 13px; }
+  .tab.active { background: var(--panel2); color: var(--text); }
+  .wrap { padding: 0 20px 40px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  thead th { position: sticky; top: 56px; background: var(--panel); }
+  th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; }
+  .grp-ce { color: var(--ce); } .grp-pe { color: var(--pe); }
+  td.strike { text-align: center; font-weight: 700; background: var(--panel); }
+  tr.atm td { background: var(--atm); }
+  .ce-side { background: rgba(210,153,34,.04); } .pe-side { background: rgba(63,185,80,.04); }
+  .pos { color: var(--up); } .neg { color: var(--down); }
+  .muted { color: var(--muted); }
+  td.vol { position: relative; overflow: hidden; }
+  td.vol .bar { position: absolute; top: 0; bottom: 0; opacity: .22; pointer-events: none; }
+  td.vol.ce-side .bar { right: 0; background: var(--ce); }
+  td.vol.pe-side .bar { left: 0; background: var(--pe); }
+  td.vol .num { position: relative; z-index: 1; }
+  #status { padding: 40px 20px; color: var(--muted); }
+  .legend { padding: 4px 20px 12px; color: var(--muted); font-size: 12px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin: 0 4px 0 12px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NSE <span>Option Chain</span> Tracker</h1>
+  <select id="symbol"></select>
+  <select id="expiry"></select>
+  <button id="refresh">Refresh</button>
+  <button id="fetchNow" class="primary">Fetch from NSE now</button>
+  <div class="spacer"></div>
+  <div class="muted" id="autonote">auto-refresh: 30s</div>
+</header>
+
+<div class="meta" id="meta"></div>
+<div class="legend">
+  <span class="dot" style="background:var(--ce)"></span>CALLS (CE)
+  <span class="dot" style="background:var(--pe)"></span>PUTS (PE)
+  &nbsp;·&nbsp; ATM row highlighted &nbsp;·&nbsp; OI = Open Interest, IV = Implied Volatility, LTP = Last Price
+</div>
+<div class="tabs" id="tabs"></div>
+<div class="wrap"><div id="status">Loading…</div><table id="chain" style="display:none"></table></div>
+
+<script>
+const API = "/api/v1";
+const $ = (id) => document.getElementById(id);
+let state = { symbol: null, expiry: null, snapshot: null };
+
+const fmt = (n, d=2) => (n===null||n===undefined||isNaN(n)) ? "–" : Number(n).toLocaleString("en-IN",{maximumFractionDigits:d});
+const fmtInt = (n) => fmt(n,0);
+
+async function api(path, opts) {
+  const r = await fetch(API + path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || r.status);
+  return r.json();
+}
+
+async function loadSymbols() {
+  const syms = await api("/symbols");
+  const sel = $("symbol");
+  sel.innerHTML = syms.map(s => `<option>${s}</option>`).join("");
+  state.symbol = syms[0];
+}
+
+async function loadChain() {
+  if (!state.symbol) return;
+  $("status").style.display = "block";
+  $("status").textContent = "Loading " + state.symbol + " …";
+  try {
+    const snap = await api(`/option-chain/${state.symbol}/latest`);
+    state.snapshot = snap;
+    render();
+  } catch (e) {
+    $("chain").style.display = "none";
+    $("status").style.display = "block";
+    $("status").innerHTML = `No stored data for <b>${state.symbol}</b> yet.<br>Click <b>“Fetch from NSE now”</b> to pull a fresh chain. <span class="muted">(${e.message})</span>`;
+    $("meta").innerHTML = ""; $("tabs").innerHTML = "";
+  }
+}
+
+function render() {
+  const snap = state.snapshot;
+  const opts = snap.options || [];
+  // group by expiry
+  const expiries = [...new Set(opts.map(o => o.expiry_date))];
+  if (!expiries.includes(state.expiry)) state.expiry = expiries[0];
+
+  // meta cards
+  const fetched = new Date(snap.fetched_at).toLocaleString("en-IN");
+  $("meta").innerHTML = `
+    <div class="card"><div class="label">Symbol</div><div class="value">${snap.symbol}</div></div>
+    <div class="card"><div class="label">Underlying</div><div class="value">${fmt(snap.underlying_value)}</div></div>
+    <div class="card"><div class="label">NSE timestamp</div><div class="value" style="font-size:14px">${snap.source_timestamp ? new Date(snap.source_timestamp).toLocaleString("en-IN") : "–"}</div></div>
+    <div class="card"><div class="label">Stored</div><div class="value" style="font-size:14px">${fetched}</div></div>
+    <div class="card"><div class="label">Snapshot</div><div class="value">#${snap.id}</div></div>`;
+
+  // expiry tabs + select
+  $("tabs").innerHTML = expiries.map(e =>
+    `<div class="tab ${e===state.expiry?'active':''}" data-exp="${e}">${e}</div>`).join("");
+  $("tabs").querySelectorAll(".tab").forEach(t =>
+    t.onclick = () => { state.expiry = t.dataset.exp; render(); });
+  $("expiry").innerHTML = expiries.map(e => `<option ${e===state.expiry?'selected':''}>${e}</option>`).join("");
+
+  // pivot by strike for selected expiry
+  const rows = opts.filter(o => o.expiry_date === state.expiry);
+  const byStrike = {};
+  for (const o of rows) {
+    (byStrike[o.strike_price] = byStrike[o.strike_price] || {})[o.option_type] = o;
+  }
+  const allStrikes = Object.keys(byStrike).map(Number).sort((a,b)=>a-b);
+  const u = snap.underlying_value;
+  const atm = allStrikes.reduce((p,c)=> Math.abs(c-u)<Math.abs(p-u)?c:p, allStrikes[0]);
+
+  // show only strikes within ±1500 points of the current (ATM) strike
+  const RANGE = 1500;
+  const strikes = allStrikes.filter(s => Math.abs(s - atm) <= RANGE);
+
+  // max traded volume across visible strikes — used to scale the bar graphs
+  let maxVol = 0;
+  for (const s of strikes) {
+    maxVol = Math.max(maxVol, byStrike[s].CE?.total_traded_volume || 0, byStrike[s].PE?.total_traded_volume || 0);
+  }
+  const volCell = (v, side) => {
+    const w = maxVol > 0 && v ? (v / maxVol) * 100 : 0;
+    return `<td class="vol ${side}"><div class="bar" style="width:${w}%"></div><span class="num">${fmtInt(v)}</span></td>`;
+  };
+
+  const chg = (v) => v===null||v===undefined ? '<td>–</td>'
+    : `<td class="${v>0?'pos':v<0?'neg':''}">${v>0?'+':''}${fmt(v)}</td>`;
+
+  const head = `<thead><tr>
+    <th class="grp-ce">OI</th><th class="grp-ce">Chg OI</th><th class="grp-ce">Vol</th><th class="grp-ce">IV</th><th class="grp-ce">LTP</th>
+    <th>STRIKE</th>
+    <th class="grp-pe">LTP</th><th class="grp-pe">IV</th><th class="grp-pe">Vol</th><th class="grp-pe">Chg OI</th><th class="grp-pe">OI</th>
+  </tr></thead>`;
+
+  const body = strikes.map(s => {
+    const ce = byStrike[s].CE || {}, pe = byStrike[s].PE || {};
+    return `<tr class="${s===atm?'atm':''}">
+      <td class="ce-side">${fmtInt(ce.open_interest)}</td>${chg(ce.change_in_oi)}${volCell(ce.total_traded_volume, 'ce-side')}<td class="ce-side">${fmt(ce.implied_volatility)}</td><td class="ce-side">${fmt(ce.last_price)}</td>
+      <td class="strike">${fmtInt(s)}</td>
+      <td class="pe-side">${fmt(pe.last_price)}</td><td class="pe-side">${fmt(pe.implied_volatility)}</td>${volCell(pe.total_traded_volume, 'pe-side')}${chg(pe.change_in_oi)}<td class="pe-side">${fmtInt(pe.open_interest)}</td>
+    </tr>`;
+  }).join("");
+
+  const tbl = $("chain");
+  tbl.innerHTML = head + "<tbody>" + body + "</tbody>";
+  tbl.style.display = "table";
+  $("status").style.display = "none";
+}
+
+$("symbol").onchange = (e) => { state.symbol = e.target.value; state.expiry = null; loadChain(); };
+$("expiry").onchange = (e) => { state.expiry = e.target.value; render(); };
+$("refresh").onclick = loadChain;
+$("fetchNow").onclick = async () => {
+  const b = $("fetchNow"); b.disabled = true; b.textContent = "Fetching…";
+  try { await api(`/fetch/${state.symbol}`, { method: "POST" }); await loadChain(); }
+  catch (e) { alert("Fetch failed: " + e.message); }
+  finally { b.disabled = false; b.textContent = "Fetch from NSE now"; }
+};
+
+(async () => {
+  try { await loadSymbols(); await loadChain(); }
+  catch (e) { $("status").textContent = "Backend unreachable: " + e.message; }
+  setInterval(loadChain, 30000);
+})();
+</script>
+</body>
+</html>
