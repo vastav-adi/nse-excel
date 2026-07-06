@@ -8,6 +8,22 @@ _Last updated: 2026-06-29 (evening)_
 
 ## Changelog
 
+### 2026-07-07 — Phase 2: CSV endpoint for Excel / Google Sheets
+- New endpoint `GET /api/v1/option-chain/{symbol}/latest.csv` in `app/api/routes.py`
+  — serves the latest stored snapshot as CSV (media type `text/csv`,
+  `Cache-Control: public, max-age=60`). Reuses `crud.get_latest_snapshot`, so it
+  rides the existing 5-min APScheduler poll (no new server-side refresh logic).
+  - `?layout=chain` (default): wide `CE… | STRIKE | PE…` grid, auto-picks the
+    nearest non-past expiry.
+  - `?layout=long`: one tidy row per leg (symbol/fetched_at/underlying + all fields),
+    good for pivots. `?expiry=DD-Mon-YYYY` filters either layout.
+- **Google Sheets:** `=IMPORTDATA("https://app.adityuh.com/api/v1/option-chain/NIFTY/latest.csv")`
+  (auto-refresh ~hourly). **Excel:** Data → From Web → same URL → set refresh interval.
+- Fixed a stray `I` typo (syntax error) at end of line 140 in `app/nse_client.py`
+  that was blocking app import.
+- Deployed: `pm2 restart optionchain-api`. Verified live on app.adityuh.com (both
+  layouts, correct headers, nearest-expiry defaulting).
+
 ### 2026-06-29 (evening) — Dashboard volume view + ATM range filter
 - `frontend/dist/index.html`: added a **Volume (Vol) column** for both CE and PE
   sides, rendered with an inline horizontal **bar graph** scaled to the max
